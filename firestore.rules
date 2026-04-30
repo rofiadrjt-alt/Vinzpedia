@@ -1,0 +1,154 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+    
+    // 0.1 Context-Aware Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    
+    function incoming() {
+      return request.resource.data;
+    }
+    
+    function existing() {
+      return resource.data;
+    }
+    
+    function isAdmin() {
+      // Identity roles are looked up in a trusted document or checked via trusted email
+      return isSignedIn() && isEmailVerified() && (
+        request.auth.token.email == 'rofiadrjt@gmail.com' ||
+        request.auth.token.email == 'masroficom@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    
+    // --- Validation Blueprints ---
+
+    function isValidLandingPageContent(data) {
+      return data.keys().hasAll(['header', 'hero', 'footer'])
+             && data.header is map
+             && data.hero is map
+             && data.footer is map;
+    }
+
+    function isValidGame(data) {
+      return data.keys().hasAll(['name', 'tags', 'img'])
+             && data.name is string && data.name.size() <= 100
+             && data.tags is string && data.tags.size() <= 500
+             && data.img is string && data.img.size() <= 1000;
+    }
+
+    function isValidPaymentMethod(data) {
+      return data.keys().hasAll(['name', 'img'])
+             && data.name is string && data.name.size() <= 100
+             && data.img is string && data.img.size() <= 1000;
+    }
+
+    function isValidFeature(data) {
+      return data.keys().hasAll(['title', 'desc', 'icon'])
+             && data.title is string && data.title.size() <= 100
+             && data.desc is string && data.desc.size() <= 500
+             && data.icon is string && data.icon.size() <= 100;
+    }
+
+    function isValidTestimonial(data) {
+      return data.keys().hasAll(['name', 'role', 'text', 'rating'])
+             && data.name is string && data.name.size() <= 100
+             && data.role is string && data.role.size() <= 100
+             && data.text is string && data.text.size() <= 1000
+             && data.rating is number;
+    }
+
+    function isValidArticle(data) {
+      return data.keys().hasAll(['title', 'slug', 'content', 'createdAt'])
+             && data.title is string && data.title.size() <= 200
+             && data.slug is string && data.slug.size() <= 200
+             && data.content is string && data.content.size() <= 100000
+             && data.createdAt is string; // The app uses ISO string for articles usually, or request.time for others. Base on AdminDashboard code: new Date().toISOString()
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+             && data.email is string && data.email.size() <= 200
+             && data.email == request.auth.token.email
+             && data.displayName is string && data.displayName.size() <= 100
+             && data.role is string && data.role == 'user'
+             && data.createdAt == request.time
+             && data.updatedAt == request.time;
+    }
+
+    // --- Rules ---
+
+    match /site_content/{contentId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidId(contentId) && isValidLandingPageContent(incoming());
+      allow delete: if isAdmin() && isValidId(contentId);
+    }
+
+    match /games/{gameId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidId(gameId) && isValidGame(incoming());
+      allow delete: if isAdmin() && isValidId(gameId);
+    }
+
+    match /payment_methods/{id} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidId(id) && isValidPaymentMethod(incoming());
+      allow delete: if isAdmin() && isValidId(id);
+    }
+
+    match /features/{id} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidId(id) && isValidFeature(incoming());
+      allow delete: if isAdmin() && isValidId(id);
+    }
+
+    match /testimonials/{id} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidId(id) && isValidTestimonial(incoming());
+      allow delete: if isAdmin() && isValidId(id);
+    }
+
+    match /articles/{articleId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidId(articleId) && isValidArticle(incoming());
+      allow delete: if isAdmin() && isValidId(articleId);
+    }
+
+    match /users/{userId} {
+      // PII Isolation: Reads restricted to owner
+      allow get: if isSignedIn() && request.auth.uid == userId;
+      // List query security
+      allow list: if isSignedIn() && resource.data.email == request.auth.token.email;
+      
+      allow create: if isSignedIn() && request.auth.uid == userId 
+                    && isValidUserProfile(incoming());
+      
+      allow update: if isSignedIn() && request.auth.uid == userId
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+                    && incoming().displayName is string && incoming().displayName.size() <= 100
+                    && incoming().updatedAt == request.time;
+      
+      allow delete: if false;
+    }
+
+    match /admins/{adminId} {
+      allow read: if isAdmin();
+      allow write: if false; // System managed
+    }
+  }
+}
